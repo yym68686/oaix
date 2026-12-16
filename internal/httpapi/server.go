@@ -948,6 +948,10 @@ func (a *App) getTokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, err)
 		return
 	}
+	if token.IsOpenAIKey() {
+		writeError(w, http.StatusBadRequest, errors.New("OpenAI API keys do not have refresh tokens"))
+		return
+	}
 	if token.IsAgentIdentity() {
 		writeError(w, http.StatusBadRequest, errors.New("refresh_token is not available for agent identity credentials"))
 		return
@@ -1726,6 +1730,8 @@ func parseImportPayload(body any) ([]map[string]any, string, error) {
 		} else {
 			values = []any{typed}
 		}
+	case string:
+		values = []any{typed}
 	case []any:
 		values = typed
 	default:
@@ -1742,7 +1748,9 @@ func parseImportPayload(body any) ([]map[string]any, string, error) {
 				}
 			}
 		case map[string]any:
-			payloads = append(payloads, normalizeImportPayloadMap(item))
+			if normalized := normalizeImportPayloadMap(item); normalized != nil {
+				payloads = append(payloads, normalized)
+			}
 		default:
 			return nil, queuePosition, fmt.Errorf("unsupported token payload %T", value)
 		}
@@ -1800,7 +1808,7 @@ func sub2APIImportPayloads(record map[string]any) ([]map[string]any, bool) {
 			credentials, _ := account["credentials"].(map[string]any)
 			refreshToken := importpayload.NormalizeCredential(credentials["refresh_token"])
 			accessToken := importpayload.NormalizeCredential(credentials["access_token"])
-			if refreshToken != "" && accessToken != "" && len(refreshIdentityVariants[refreshToken]) > 1 {
+			if payload["auth_mode"] != importpayload.OpenAIKeyMode && refreshToken != "" && accessToken != "" && len(refreshIdentityVariants[refreshToken]) > 1 {
 				delete(payload, "refresh_token")
 				payload["access_token"] = accessToken
 			}
@@ -1827,6 +1835,9 @@ func sub2APIAccountImportPayload(account map[string]any) (map[string]any, bool) 
 	credentials, ok := account["credentials"].(map[string]any)
 	if !ok {
 		return nil, false
+	}
+	if payload, handled := importpayload.OpenAIKeyPayload(credentials); handled {
+		return payload, payload != nil && importpayload.OpenAIProvider(account)
 	}
 	if payload, agent := agentidentity.NormalizePayload(map[string]any{"credentials": credentials}); agent {
 		copyStringField(payload, account, "platform", "platform")
@@ -1904,6 +1915,13 @@ func boolFromAny(value any) (bool, bool) {
 
 func importPayloadFromString(value string) map[string]any {
 	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "sk-") {
+		payload, _ := importpayload.OpenAIKeyPayload(map[string]any{"token": value})
+		return payload
+	}
+	if strings.Contains(value, "sk-") && strings.ContainsAny(value, " \t\"={}") {
+		return nil
+	}
 	if importpayload.IsRedactedCredential(value) {
 		return map[string]any{importRedactedCredentialCountKey: 1}
 	}
@@ -1914,6 +1932,9 @@ func importPayloadFromString(value string) map[string]any {
 }
 
 func normalizeImportPayloadMap(payload map[string]any) map[string]any {
+	if normalized, handled := importpayload.OpenAIKeyPayload(payload); handled {
+		return normalized
+	}
 	if normalized, ok := sub2APIAccountImportPayload(payload); ok {
 		preserveImportPayloadControlFields(normalized, payload)
 		return normalized

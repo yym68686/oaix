@@ -804,7 +804,7 @@ function TokenRow({
       </TableCell>
       <TableCell className="px-1.5">
         <div className="flex max-h-11 min-w-0 flex-wrap items-center gap-1 overflow-hidden text-[11px]">
-          <TokenQuotaStrip quota={item.quota} state={item.quota_fetch_state} />
+          {item.credential_mode === "openai_api_key" ? "按量计费" : <TokenQuotaStrip quota={item.quota} state={item.quota_fetch_state} />}
         </div>
       </TableCell>
       <TableCell className="px-1.5">
@@ -1127,34 +1127,38 @@ export function KeyDetailPage({
               <ActivityIcon />
               测试
             </Button>
-            {token.credential_mode !== "agent_identity" ? (
+            {token.credential_mode !== "agent_identity" && token.credential_mode !== "openai_api_key" ? (
               <Button loading={copyRefreshBusy} onClick={() => void copyRefreshToken()} size="sm" variant="outline">
                 <CopyIcon />
                 复制 refresh_token
               </Button>
             ) : null}
-            <Button
-              disabled={quotaResetBusy}
-              loading={quotaCreditBusy}
-              onClick={() => void queryQuotaResetCredits()}
-              size="sm"
-              title={quotaCreditCount === null ? "查询重置次数" : "刷新重置次数"}
-              variant="outline"
-            >
-              <RefreshCwIcon />
-              {quotaCreditCount === null ? "次数" : `次数 ${formatNumber(quotaCreditCount)}`}
-            </Button>
-            <Button
-              disabled={quotaCreditBusy || quotaCreditCount === null || quotaCreditCount <= 0}
-              loading={quotaResetBusy}
-              onClick={() => void resetQuotaCredit()}
-              size="sm"
-              title={quotaCreditCount === null ? "先查询次数" : quotaCreditCount <= 0 ? "没有可用的重置次数" : "消耗 1 次重置额度"}
-              variant="outline"
-            >
-              <RotateCcwIcon />
-              重置
-            </Button>
+            {token.credential_mode !== "openai_api_key" && (
+              <>
+                <Button
+                  disabled={quotaResetBusy}
+                  loading={quotaCreditBusy}
+                  onClick={() => void queryQuotaResetCredits()}
+                  size="sm"
+                  title={quotaCreditCount === null ? "查询重置次数" : "刷新重置次数"}
+                  variant="outline"
+                >
+                  <RefreshCwIcon />
+                  {quotaCreditCount === null ? "次数" : `次数 ${formatNumber(quotaCreditCount)}`}
+                </Button>
+                <Button
+                  disabled={quotaCreditBusy || quotaCreditCount === null || quotaCreditCount <= 0}
+                  loading={quotaResetBusy}
+                  onClick={() => void resetQuotaCredit()}
+                  size="sm"
+                  title={quotaCreditCount === null ? "先查询次数" : quotaCreditCount <= 0 ? "没有可用的重置次数" : "消耗 1 次重置额度"}
+                  variant="outline"
+                >
+                  <RotateCcwIcon />
+                  重置
+                </Button>
+              </>
+            )}
             <Button
               onClick={() =>
                 setRemarkTarget({
@@ -1176,7 +1180,7 @@ export function KeyDetailPage({
             <div className="col-span-2 min-w-0 rounded-xl border bg-muted/24 p-4 sm:p-5 md:col-span-1">
               <div className="text-muted-foreground text-xs">额度</div>
               <div className="mt-2 flex flex-wrap gap-1 text-[11px]">
-                <TokenQuotaStrip quota={token.quota} state={token.quota_fetch_state} />
+                {token.credential_mode === "openai_api_key" ? "OpenAI API 按量计费" : <TokenQuotaStrip quota={token.quota} state={token.quota_fetch_state} />}
               </div>
             </div>
             <div className="min-w-0 rounded-xl border bg-muted/24 p-4 sm:p-5">

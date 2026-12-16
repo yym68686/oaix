@@ -700,6 +700,10 @@ func (a *App) getMyTokenRefreshToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, err)
 		return
 	}
+	if token.IsOpenAIKey() {
+		writeError(w, http.StatusBadRequest, errors.New("OpenAI API keys do not have refresh tokens"))
+		return
+	}
 	if token.IsAgentIdentity() {
 		writeError(w, http.StatusBadRequest, errors.New("refresh_token is not available for agent identity credentials"))
 		return

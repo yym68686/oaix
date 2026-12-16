@@ -9,7 +9,7 @@ import (
 )
 
 func (a *App) syncSub2APIAvailabilityAsync(token *store.Token, reason string) {
-	if a == nil || a.store == nil || token == nil || token.ID <= 0 {
+	if a == nil || a.store == nil || token == nil || token.ID <= 0 || token.IsOpenAIKey() {
 		return
 	}
 	tokenID := token.ID

@@ -34,6 +34,7 @@ export function probeResultNeedsRawInspection(result: TokenProbeResponse): boole
 }
 
 export function tokenTitle(item: TokenItem): string {
+  if (item.credential_mode === "openai_api_key") return `OpenAI API #${item.id}`;
   return item.email || item.account_id || `Token #${item.id}`;
 }
 

@@ -115,7 +115,7 @@ func (m *Manager) ModelEligibleTokenIDs(ctx context.Context, intent Intent, mode
 	resolver := m.fastResolver
 	m.capabilityMu.RUnlock()
 	var resolveErr error
-	if !known && resolver != nil && intent.OwnerUserID > 0 && !isMarketplaceSelection(intent.SelectionMode) {
+	if !known && resolver != nil && intent.OwnerUserID > 0 && !isMarketplaceSelection(intent.SelectionMode) && len(m.AvailablePlansForOwner(intent.OwnerUserID)) > 0 {
 		resolveErr = resolver(ctx, intent.OwnerUserID)
 	}
 	m.capabilityMu.RLock()
@@ -159,8 +159,7 @@ func (m *Manager) SetFastCapabilityResolver(resolver FastCapabilityResolver) {
 	m.capabilityMu.Unlock()
 }
 
-// AvailablePlansForOwner returns the normalized plans represented by the
-// owner's current ready-token snapshot.
+// AvailablePlansForOwner returns the owner's ready ChatGPT plans for Codex catalog requests.
 func (m *Manager) AvailablePlansForOwner(ownerUserID int64) []string {
 	if m == nil || ownerUserID <= 0 {
 		return nil
@@ -168,7 +167,7 @@ func (m *Manager) AvailablePlansForOwner(ownerUserID int64) []string {
 	snapshot := m.SnapshotForOwner(ownerUserID)
 	seen := make(map[string]struct{})
 	for _, token := range snapshot.Ready {
-		if token == nil {
+		if token == nil || token.Token.IsOpenAIKey() {
 			continue
 		}
 		seen[planKeyForToken(token)] = struct{}{}

@@ -468,7 +468,7 @@ function ImportForm({
       if (!entries.length) {
         const rejected = Number(parsed.summary?.rejected_count || 0);
         setImportFeedback(
-          rejected > 0 ? `没有可导入的 token；${formatNumber(rejected)} 条缺少可用凭据。` : "没有可导入的 token。",
+          rejected > 0 ? `没有可导入的 token；${formatNumber(rejected)} 条凭据缺失或格式不支持。` : "没有可导入的 token。",
         );
         return;
       }
@@ -476,7 +476,7 @@ function ImportForm({
       const rejectedCount = Number(parsed.summary?.rejected_count || 0);
       const parseNotes = [
         fallbackCount > 0 ? `${formatNumber(fallbackCount)} 条脱敏 refresh 已改用 access token` : "",
-        rejectedCount > 0 ? `${formatNumber(rejectedCount)} 条缺少可用凭据` : "",
+        rejectedCount > 0 ? `${formatNumber(rejectedCount)} 条凭据缺失或格式不支持` : "",
       ].filter(Boolean);
       setImportFeedback(
         `正在提交 ${formatNumber(entries.length)} 条 token${parseNotes.length ? `（${parseNotes.join("，")}）` : ""}...`,
@@ -526,11 +526,17 @@ function ImportForm({
         </TabsList>
         <TabsPanel className="grid min-w-0 gap-2" keepMounted value="paste">
           <Label htmlFor="token-json">粘贴 Key 数据</Label>
+          <p className="text-sm text-muted-foreground">
+            OpenAI 官方 API Key 每行一个，或使用 <code>{'{"api_key":"sk-proj-…"}'}</code>。调用和测试会按 OpenAI API 用量计费。
+          </p>
           <Textarea
             className="block w-full min-w-0 max-w-full overflow-hidden"
             id="token-json"
             onChange={(event) => setTokenInput(event.currentTarget.value)}
-            placeholder="支持普通 JSON / sub2api 导出 JSON（含 Agent Identity）；也支持每行 access_token / refresh_token，或 account_id,refresh_token。"
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            placeholder={'每行粘贴一个 sk-…、access_token、refresh_token 或 account_id,refresh_token。也可粘贴 JSON 或 sub2api 导出数据。'}
             rows={10}
             spellCheck={false}
             value={tokenInput}
@@ -539,6 +545,7 @@ function ImportForm({
         </TabsPanel>
         <TabsPanel className="grid min-w-0 gap-2" keepMounted value="file">
           <Label>选择 JSON 文件或文件夹</Label>
+          <p className="text-sm text-muted-foreground">OpenAI 官方密钥支持 api_key 或 OPENAI_API_KEY 字段。调用和测试会按 OpenAI API 用量计费。</p>
           <input
             aria-label="多选 JSON 文件"
             accept=".json,application/json"
@@ -740,7 +747,7 @@ export function ImportNewDialog({
             <UploadIcon className="size-5" />
             导入 Key
           </DialogTitle>
-          <DialogDescription>导入 access token、refresh token 或 sub2api Agent Identity 数据，也可使用 ChatGPT OAuth 授权。</DialogDescription>
+          <DialogDescription>支持 OpenAI 官方 API Key、ChatGPT 令牌和 sub2api Agent Identity，也可使用 ChatGPT OAuth 授权。</DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <ImportForm onImported={onImported} pushToast={pushToast} />

@@ -73,7 +73,7 @@ export type TokenItem = {
   owner_user_id?: number | null;
   email?: string | null;
   account_id?: string | null;
-  credential_mode?: "oauth" | "agent_identity" | null;
+  credential_mode?: "oauth" | "agent_identity" | "openai_api_key" | null;
   plan_type?: string | null;
   remark?: string | null;
   source_file?: string | null;
@@ -119,7 +119,7 @@ export type TokenProbeResponse = {
   status_code?: number | null;
   message?: string | null;
   detail?: string | null;
-  credential_mode?: "oauth" | "agent_identity" | null;
+  credential_mode?: "oauth" | "agent_identity" | "openai_api_key" | null;
   probe_stage?: "local_preflight" | "credential_preparation" | "upstream_transport" | "upstream_response" | "state_persistence" | null;
   upstream_attempted?: boolean | null;
   error_code?: string | null;

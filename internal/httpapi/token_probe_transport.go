@@ -14,6 +14,7 @@ import (
 
 	"github.com/yym68686/oaix/internal/agentidentity"
 	"github.com/yym68686/oaix/internal/cooldown"
+	"github.com/yym68686/oaix/internal/protocol/openai"
 	"github.com/yym68686/oaix/internal/protocol/sse"
 	"github.com/yym68686/oaix/internal/store"
 )
@@ -55,9 +56,16 @@ func localTokenProbeFailure(status int, stage string, errorCode string, detail s
 	}
 }
 
-func (a *App) executeTokenProbe(parent context.Context, token store.Token, model string) tokenProbeAttempt {
+func (a *App) executeTokenProbe(parent context.Context, token store.Token, model string) (result tokenProbeAttempt) {
 	parent = egress.ForToken(parent, a.store, token.ID)
 	baseURL := strings.TrimSpace(a.cfg.Upstream.ResponsesURL)
+	if token.IsOpenAIKey() {
+		baseURL = openai.APIOrigin + "/v1/responses"
+		defer func() {
+			result.RawResponse = openai.RedactAPIKey(result.RawResponse, token.AccessToken)
+			result.Detail = openai.RedactAPIKey(result.Detail, token.AccessToken)
+		}()
+	}
 	if baseURL == "" {
 		return localTokenProbeFailure(http.StatusInternalServerError, probeStageLocalPreflight, "upstream_url_missing", "CODEX_BASE_URL is empty")
 	}
@@ -90,12 +98,14 @@ func (a *App) executeTokenProbe(parent context.Context, token store.Token, model
 	}
 	req.Header.Set("Authorization", authorization.Value)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Openai-Beta", "responses=experimental")
-	req.Header.Set("Originator", codexOriginator)
-	req.Header.Set("User-Agent", codexUserAgent)
 	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Session_id", fmt.Sprintf("oaix-admin-probe-%d", token.ID))
-	if authorization.AccountID != "" {
+	if !token.IsOpenAIKey() {
+		req.Header.Set("Openai-Beta", "responses=experimental")
+		req.Header.Set("Originator", codexOriginator)
+		req.Header.Set("User-Agent", codexUserAgent)
+		req.Header.Set("Session_id", fmt.Sprintf("oaix-admin-probe-%d", token.ID))
+	}
+	if !token.IsOpenAIKey() && authorization.AccountID != "" {
 		req.Header.Set("Chatgpt-Account-Id", authorization.AccountID)
 	}
 	if authorization.FedRAMP {
@@ -322,6 +332,12 @@ func (a *App) executeTokenProbeWithAuth(parent context.Context, token store.Toke
 	attempt := a.executeTokenProbe(parent, token, model)
 	needsOAuthCredentialRefresh := attempt.Outcome == tokenProbeAuthRejected ||
 		(attempt.Outcome == tokenProbeInconclusive && attempt.ErrorCode == "missing_access_token" && !token.IsAgentIdentity())
+	if token.IsOpenAIKey() {
+		if attempt.StatusCode == http.StatusUnauthorized && attempt.ErrorCode == "invalid_api_key" {
+			attempt.Outcome = tokenProbeDisabled
+		}
+		return attempt, token
+	}
 	if !needsOAuthCredentialRefresh {
 		return attempt, token
 	}

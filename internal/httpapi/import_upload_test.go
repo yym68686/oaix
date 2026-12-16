@@ -68,3 +68,33 @@ func TestUploadImportCombinesMultipleJSONFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAIKeyUpload(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, name := range []string{"one.json", "two.json"} {
+		part, err := writer.CreateFormFile("files", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte(`{"OPENAI_API_KEY":"sk-proj-upload-fixture"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/import/upload", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response := httptest.NewRecorder()
+	(&App{}).uploadImport(response, request)
+	var result struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || len(result.Items) != 1 || result.Items[0]["auth_mode"] != "openai_api_key" || result.Items[0]["source_file"] != "one.json" {
+		t.Fatal("key file upload or deduplication failed")
+	}
+}

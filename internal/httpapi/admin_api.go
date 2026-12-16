@@ -851,6 +851,7 @@ func (a *App) reconcileStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) parseImport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	defer r.Body.Close()
 	var payload struct {
 		Text   string `json:"text"`
@@ -888,6 +889,7 @@ func (a *App) parseImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) uploadImport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -1803,14 +1805,27 @@ func parseImportTextPayloads(raw string) ([]map[string]any, error) {
 	var decoded any
 	if err := json.Unmarshal([]byte(text), &decoded); err == nil {
 		payloads, _, err := parseImportPayload(decoded)
-		if err == nil {
-			return payloads, nil
-		}
+		return payloads, err
+	}
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") && !importpayload.IsRedactedCredential(text) {
+		return nil, errors.New("JSON 格式有误，请检查文件或粘贴内容")
 	}
 	out := []map[string]any{}
 	for _, line := range strings.Split(text, "\n") {
 		value := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if value == "" || strings.HasPrefix(value, "#") {
+			continue
+		}
+		if strings.HasPrefix(value, "OPENAI_API_KEY=") {
+			value = strings.Trim(strings.TrimSpace(strings.TrimPrefix(value, "OPENAI_API_KEY=")), "\"'")
+			if !strings.HasPrefix(value, "sk-") {
+				continue
+			}
+		}
+		if strings.HasPrefix(value, "sk-") {
+			if payload := importPayloadFromString(value); payload != nil {
+				out = append(out, payload)
+			}
 			continue
 		}
 		if strings.Contains(value, "----") {

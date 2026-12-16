@@ -290,6 +290,9 @@ func tokenMatchesIntent(candidate *RuntimeToken, intent Intent) bool {
 			return false
 		}
 	}
+	if candidate.Token.IsOpenAIKey() && (intent.RequireAlphaSearch || intent.Endpoint == "/v1/models") {
+		return false
+	}
 	if intent.RequireAlphaSearch && candidate.Token.IsCodexPersonalAccessToken() {
 		return false
 	}

@@ -160,6 +160,7 @@ func (s *Store) ListQuotaRecoveryCandidates(ctx context.Context) ([]QuotaRecover
 		  and t.merged_into_token_id is null
 		  and t.cooldown_until > now()
 		  and nullif(t.access_token, '') is not null
+		  and btrim(t.access_token) not like 'sk-%'
 		order by t.cooldown_until asc,
 		         t.id asc
 	`)

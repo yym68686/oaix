@@ -224,6 +224,10 @@ func sub2APIPlaceholder(value json.RawMessage, fallback any) any {
 }
 
 func sub2APIAccountResponse(req sub2APIAccountInput, token store.Token) map[string]any {
+	accountType := "oauth"
+	if token.IsOpenAIKey() {
+		accountType = "apikey"
+	}
 	credentials := map[string]any{}
 	if token.Email != nil {
 		credentials["email"] = *token.Email
@@ -239,7 +243,7 @@ func sub2APIAccountResponse(req sub2APIAccountInput, token store.Token) map[stri
 		status = "active"
 	}
 	return map[string]any{
-		"id": token.ID, "name": req.Name, "notes": req.Notes, "platform": "openai", "type": "oauth",
+		"id": token.ID, "name": req.Name, "notes": req.Notes, "platform": "openai", "type": accountType,
 		"credentials": credentials, "credentials_status": map[string]bool{
 			"has_access_token": token.AccessToken != "", "has_refresh_token": !token.IsAccessTokenOnly() && !token.IsAgentIdentity() && token.RefreshToken != "",
 			"has_id_token": req.Credentials["id_token"] != nil, "has_agent_private_key": token.IsAgentIdentity(),

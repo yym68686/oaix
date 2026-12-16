@@ -11,6 +11,7 @@ import (
 
 	"github.com/yym68686/oaix/internal/agentidentity"
 	"github.com/yym68686/oaix/internal/agentidentitytask"
+	"github.com/yym68686/oaix/internal/importpayload"
 	"github.com/yym68686/oaix/internal/store"
 	"github.com/yym68686/oaix/internal/upstreamerror"
 )
@@ -51,10 +52,20 @@ func (d fallbackTokenProbeDoer) Do(ctx context.Context, request *http.Request) (
 }
 
 var defaultTokenProbeDoer agentidentity.RequestDoer = fallbackTokenProbeDoer{
-	client: &http.Client{Timeout: probeRequestTimeout, Transport: egress.DefaultTransport},
+	client: &http.Client{Timeout: probeRequestTimeout, Transport: egress.DefaultTransport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || len(via) > 0 && via[0].URL.Hostname() == "api.openai.com" {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	},
 }
 
 func tokenProbeCredentialMode(token store.Token) string {
+	if token.IsOpenAIKey() {
+		return importpayload.OpenAIKeyMode
+	}
 	if token.IsAgentIdentity() {
 		return probeCredentialModeAgentIdentity
 	}

@@ -23,7 +23,7 @@ import (
 )
 
 func codexTicketAccount(token store.Token) (codexticket.Account, bool) {
-	if token.ID <= 0 || token.IsAgentIdentity() || token.IsCodexPersonalAccessToken() || strings.TrimSpace(token.AccessToken) == "" {
+	if token.ID <= 0 || token.IsAgentIdentity() || token.IsOpenAIKey() || token.IsCodexPersonalAccessToken() || strings.TrimSpace(token.AccessToken) == "" {
 		return codexticket.Account{}, false
 	}
 	accountID := ""

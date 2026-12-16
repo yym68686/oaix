@@ -855,7 +855,7 @@ func tokenStatusFilterSQL(statuses []string) string {
 }
 
 const (
-	sub2APIOAuthCandidateFilter         = "(coalesce(t.access_token, '') <> '' and coalesce(t.refresh_token, '') <> '')"
+	sub2APIOAuthCandidateFilter         = "(coalesce(t.access_token, '') <> '' and btrim(t.access_token) not like 'sk-%' and coalesce(t.refresh_token, '') <> '')"
 	sub2APIAgentIdentityCandidateFilter = "ai.token_id is not null"
 )
 

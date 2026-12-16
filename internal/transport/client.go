@@ -76,7 +76,13 @@ func newHTTPClient(cfg config.UpstreamConfig) *http.Client {
 func (c *Client) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
 	c.requests.Add(1)
 	c.active.Add(1)
-	resp, err := c.clientFor(req).Do(req.WithContext(ctx))
+	client := c.clientFor(req)
+	if req.URL.Hostname() == "api.openai.com" {
+		isolated := *client
+		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &isolated
+	}
+	resp, err := client.Do(req.WithContext(ctx))
 	c.active.Add(-1)
 	if err != nil {
 		c.errors.Add(1)
@@ -96,7 +102,7 @@ func (c *Client) DoWithOptions(ctx context.Context, req *http.Request, options R
 	oneShotConfig.ForceAttemptHTTP2 = false
 	client := newHTTPClient(oneShotConfig)
 	defer client.CloseIdleConnections()
-	if options.RejectRedirects {
+	if options.RejectRedirects || req.URL.Hostname() == "api.openai.com" {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	if options.CloseConnection {

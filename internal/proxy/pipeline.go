@@ -45,13 +45,20 @@ const (
 	tokenModelCapabilityRefreshTimeout = 30 * time.Second
 )
 
+type upstreamTransport interface {
+	agentidentity.RequestDoer
+	DoWithOptions(context.Context, *http.Request, transport.RequestOptions) (*http.Response, error)
+	Stats() transport.Stats
+	CloseIdleConnections()
+}
+
 type Pipeline struct {
 	codexTickets                *codexticket.Service
 	ticketTransport             *transport.Client
 	cfg                         config.Config
 	logger                      *slog.Logger
 	tokens                      *tokens.Manager
-	transport                   *transport.Client
+	transport                   upstreamTransport
 	logs                        *logs.Writer
 	store                       tokenStateStore
 	affinity                    affinity.Store
@@ -613,6 +620,18 @@ func (p *Pipeline) Proxy(w http.ResponseWriter, r *http.Request, intent RequestI
 			StreamState:            streamState,
 			DownstreamConnectionID: downstreamConnectionID,
 		}
+		official := claim.Token != nil && claim.Token.Token.IsOpenAIKey()
+		if official {
+			// A preceding Codex attempt may have rewritten both bodyBytes and
+			// document. Start each platform attempt from the original request.
+			attemptSpec.Body = bodyResult.Bytes
+			attemptSpec.Document = nil
+			attemptSpec.CodexFingerprint = nil
+			attemptSpec.Intent.UpstreamAccept = ""
+			attemptSpec.Intent.ImageResponseFormat = ""
+			attemptSpec.Intent.ResponseModelAlias = ""
+			upstreamSessionIDHash, upstreamSessionIDSource = nil, nil
+		}
 		attemptsMade = attempt
 		result, err := p.doAttempt(w, r, attemptSpec)
 		if currentBody, encodeErr := document.Bytes(); encodeErr == nil {
@@ -621,7 +640,7 @@ func (p *Pipeline) Proxy(w http.ResponseWriter, r *http.Request, intent RequestI
 		}
 		encryptedContentRetryStarted := time.Now()
 		encryptedContentRetryCount := 0
-		for encryptedContentRetryCount < maxRejectedEncryptedContentRetries && !attemptSpec.Intent.Experiment && !result.Committed && !result.StreamState.DownstreamStarted {
+		for !official && encryptedContentRetryCount < maxRejectedEncryptedContentRetries && !attemptSpec.Intent.Experiment && !result.Committed && !result.StreamState.DownstreamStarted {
 			marker, ok := rejectedEncryptedContentMarker(intent, result.Status, err, result.ErrorBody)
 			if !ok {
 				break
@@ -1257,49 +1276,34 @@ func (p *Pipeline) recordClaimReleaseTiming(timing map[string]any, claim *tokens
 	}
 }
 
-func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Attempt) (attemptResult AttemptResult, attemptErr error) {
-	recorder := p.EgressRecorder()
-	ctx, trace := recorder.Begin(r.Context(), r.Header, attempt.RequestID, attempt.Index, attempt.Claim.TokenID())
-	r = r.WithContext(ctx)
-	if trace != nil {
-		defer func() {
-			trace.ObserveDownstreamHeaders(w.Header())
-			recorder.Finish(trace, ctx, attemptResult.Status, attemptResult.Committed, attemptResult.StreamState.DownstreamStarted || attempt.StreamState.DownstreamStarted, attemptResult.Retry, attemptErr)
-		}()
-	}
-	r = r.WithContext(egress.ForToken(r.Context(), p.store, attempt.Claim.TokenID()))
+func (p *Pipeline) codexRequest(r *http.Request, attempt Attempt) (*http.Request, AttemptResult, error) {
 	upstreamURL, err := p.upstreamURL(attempt.Intent)
 	if err != nil {
-		return AttemptResult{Status: http.StatusBadGateway}, err
+		return nil, AttemptResult{Status: http.StatusBadGateway}, err
 	}
 	attempt.UpstreamURL = upstreamURL
-	method := attempt.Intent.Method
-	if method == "" {
-		method = http.MethodPost
-	}
-	attempt.Method = method
 	fingerprintIDs := resolveCodexFingerprintIDs(attempt.Claim, attempt.CodexFingerprint)
 	upstreamBody := attempt.Body
 	if attempt.Document != nil {
 		if err := applyCodexFingerprintDocument(attempt.Document, fingerprintIDs); err != nil {
-			return AttemptResult{Status: http.StatusBadGateway}, err
+			return nil, AttemptResult{Status: http.StatusBadGateway}, err
 		}
 		var err error
 		upstreamBody, err = attempt.Document.Bytes()
 		if err != nil {
-			return AttemptResult{Status: http.StatusBadGateway}, err
+			return nil, AttemptResult{Status: http.StatusBadGateway}, err
 		}
 	} else {
 		var err error
 		upstreamBody, err = applyCodexFingerprintBody(attempt.Body, fingerprintIDs)
 		if err != nil {
-			return AttemptResult{Status: http.StatusBadGateway}, err
+			return nil, AttemptResult{Status: http.StatusBadGateway}, err
 		}
 	}
 	completePromptCacheContext(attempt.PromptCache, upstreamBody)
-	req, err := http.NewRequestWithContext(r.Context(), method, upstreamURL, bytes.NewReader(upstreamBody))
+	req, err := http.NewRequestWithContext(r.Context(), attempt.Method, upstreamURL, bytes.NewReader(upstreamBody))
 	if err != nil {
-		return AttemptResult{Status: http.StatusBadGateway}, err
+		return nil, AttemptResult{Status: http.StatusBadGateway}, err
 	}
 	copyProxyHeaders(req.Header, r.Header)
 	if strings.TrimSpace(attempt.Intent.UpstreamUserAgent) != "" {
@@ -1318,7 +1322,7 @@ func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Att
 	req.Header.Set("X-Request-ID", attempt.RequestID)
 	authorization, err := p.authorizationForClaim(r.Context(), attempt.Claim)
 	if err != nil {
-		return AttemptResult{Status: http.StatusBadGateway, Retry: true}, fmt.Errorf("prepare upstream authorization: %w", err)
+		return nil, AttemptResult{Status: http.StatusBadGateway, Retry: true}, fmt.Errorf("prepare upstream authorization: %w", err)
 	}
 	req.Header.Set("Authorization", authorization)
 	if accountID := attempt.Claim.AccountID(); accountID != nil && strings.TrimSpace(*accountID) != "" {
@@ -1340,9 +1344,42 @@ func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Att
 	}
 	applyCodexFingerprintHeaders(req.Header, fingerprintIDs)
 	if err := p.applyCodexTicket(attempt, req.Header); err != nil {
-		return AttemptResult{Status: http.StatusServiceUnavailable, Retry: true}, err
+		return nil, AttemptResult{Status: http.StatusServiceUnavailable, Retry: true}, err
+	}
+	return req, AttemptResult{}, nil
+}
+
+func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Attempt) (attemptResult AttemptResult, attemptErr error) {
+	recorder := p.EgressRecorder()
+	ctx, trace := recorder.Begin(r.Context(), r.Header, attempt.RequestID, attempt.Index, attempt.Claim.TokenID())
+	r = r.WithContext(ctx)
+	if trace != nil {
+		defer func() {
+			trace.ObserveDownstreamHeaders(w.Header())
+			recorder.Finish(trace, ctx, attemptResult.Status, attemptResult.Committed, attemptResult.StreamState.DownstreamStarted || attempt.StreamState.DownstreamStarted, attemptResult.Retry, attemptErr)
+		}()
+	}
+	r = r.WithContext(egress.ForToken(r.Context(), p.store, attempt.Claim.TokenID()))
+	attempt.Method = attempt.Intent.Method
+	if attempt.Method == "" {
+		attempt.Method = http.MethodPost
+	}
+	official := attempt.Claim.Token != nil && attempt.Claim.Token.Token.IsOpenAIKey()
+	var req *http.Request
+	var err error
+	if official {
+		req, err = openAIRequest(r, attempt)
+		if err != nil {
+			return AttemptResult{Status: http.StatusBadRequest}, err
+		}
+	} else {
+		req, attemptResult, err = p.codexRequest(r, attempt)
+		if err != nil {
+			return attemptResult, err
+		}
 	}
 	resp, err := p.transport.DoWithOptions(r.Context(), req, transport.RequestOptions{
+		RejectRedirects: official,
 		ForceHTTP1:      attempt.Intent.ForceUpstreamHTTP1,
 		CloseConnection: attempt.Intent.CloseUpstreamConnection,
 	})
@@ -1353,6 +1390,10 @@ func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Att
 	p.observeCodexTicket(attempt, resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		detail, raw := readUpstreamError(resp.Body)
+		if official {
+			raw = []byte(openai.RedactAPIKey(string(raw), attempt.Claim.AccessToken()))
+			detail = openai.RedactAPIKey(detail, attempt.Claim.AccessToken())
+		}
 		if credentials, ok := p.agentIdentityForClaim(attempt.Claim); ok {
 			raw = agentidentity.RedactSensitiveBody(raw, credentials)
 			detail = decodeUpstreamErrorBytes(raw)
@@ -1655,6 +1696,15 @@ func (p *Pipeline) decideTokenFailure(
 ) tokenFailureDecision {
 	decision := tokenFailureDecision{}
 	if action == OutcomeUpstream401Invalid || action == OutcomeUpstream403Invalid {
+		if claim.Token != nil && claim.Token.Token.IsOpenAIKey() {
+			decision.commitRequired = true
+			decision.deactivate = status == http.StatusUnauthorized && errorCodeFromBody(result.ErrorBody) == "invalid_api_key"
+			if !decision.deactivate {
+				decision.cooldownUntil = authFailureCooldownUntil()
+			}
+			decision.commitMessage = fmt.Sprintf("OpenAI API authentication failed (HTTP %d)", status)
+			return decision
+		}
 		_, alreadyRefreshed := refreshedAuthTokens[claim.TokenID()]
 		if credentials, isAgentIdentity := p.agentIdentityForClaim(claim); isAgentIdentity {
 			if action == OutcomeUpstream401Invalid && agentidentity.IsInvalidTaskResponse(status, result.ErrorBody) {

@@ -85,8 +85,12 @@ func (t Token) IsAgentIdentity() bool {
 	return t.AgentIdentity != nil || strings.HasPrefix(strings.TrimSpace(t.RefreshToken), agentidentity.SyntheticRefreshPrefix)
 }
 
+func (t Token) IsOpenAIKey() bool {
+	return strings.HasPrefix(strings.TrimSpace(t.AccessToken), "sk-")
+}
+
 func (t Token) IsAccessTokenOnly() bool {
-	return IsAccessTokenOnlyRefreshToken(t.RefreshToken)
+	return t.IsOpenAIKey() || IsAccessTokenOnlyRefreshToken(t.RefreshToken)
 }
 
 func (t Token) IsCodexPersonalAccessToken() bool {
@@ -1033,6 +1037,15 @@ func (s *Store) UpsertTokenPayloadsForOwner(ctx context.Context, ownerUserID int
 		resultIndex := importPayloadIndex(rawPayload, index)
 		previousRefreshToken := stringFromPayload(rawPayload, "_previous_refresh_token")
 		payload := normalizeTokenPayload(rawPayload)
+		if keyPayload, handled := importpayload.OpenAIKeyPayload(payload); handled {
+			if keyPayload == nil {
+				result.Failed++
+				result.Items = append(result.Items, ImportResultItem{Index: resultIndex, Action: "failed", Status: "failed", ErrorMessage: "invalid OpenAI API key or provider"})
+				continue
+			}
+			payload = keyPayload
+			previousRefreshToken = ""
+		}
 		agentCredentials, isAgentIdentity, agentErr := agentidentity.Parse(payload)
 		if agentErr != nil {
 			result.Failed++
@@ -1101,11 +1114,13 @@ func (s *Store) UpsertTokenPayloadsForOwner(ctx context.Context, ownerUserID int
 		}
 		shareEnabled, shareStatus, shareExplicit := importSharingFromPayload(payload)
 		storedPayload := payload
-		if isAgentIdentity {
+		if payload["auth_mode"] == importpayload.OpenAIKeyMode {
+			storedPayload = map[string]any{"auth_mode": importpayload.OpenAIKeyMode}
+		} else if isAgentIdentity {
 			storedPayload = agentidentity.SanitizedPayload(payload)
 		}
 
-		existingID, err := findExistingTokenForImport(ctx, tx, ownerUserID, refreshToken, previousRefreshToken, accountID, email, !isAgentIdentity)
+		existingID, err := findExistingTokenForImport(ctx, tx, ownerUserID, refreshToken, previousRefreshToken, accountID, email, !isAgentIdentity && payload["auth_mode"] != importpayload.OpenAIKeyMode)
 		if err != nil {
 			return result, err
 		}

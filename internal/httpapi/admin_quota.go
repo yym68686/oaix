@@ -467,11 +467,11 @@ func quotaEligible(token store.Token) bool {
 	if !token.IsActive || token.DisabledAt != nil {
 		return false
 	}
-	return token.IsAgentIdentity() || strings.TrimSpace(token.AccessToken) != "" || token.HasRefreshableOAuthToken()
+	return quotaActionEligible(token)
 }
 
 func quotaActionEligible(token store.Token) bool {
-	return token.IsAgentIdentity() || strings.TrimSpace(token.AccessToken) != "" || token.HasRefreshableOAuthToken()
+	return !token.IsOpenAIKey() && (token.IsAgentIdentity() || strings.TrimSpace(token.AccessToken) != "" || token.HasRefreshableOAuthToken())
 }
 
 var errQuotaTokenUnavailable = errors.New("token has no usable access or refresh token")
@@ -757,6 +757,9 @@ func (s *adminQuotaService) resetCredit(ctx context.Context, token store.Token) 
 }
 
 func (s *adminQuotaService) requestUsage(ctx context.Context, token store.Token) (int, []byte, error) {
+	if token.IsOpenAIKey() {
+		return 0, nil, errQuotaTokenUnavailable
+	}
 	ctx = egress.ForToken(ctx, s.store, token.ID)
 	if token.IsAgentIdentity() {
 		return s.requestAgentIdentityUsage(ctx, token)
@@ -856,6 +859,9 @@ func (s *adminQuotaService) requestUsageWithAuthorization(ctx context.Context, t
 }
 
 func (s *adminQuotaService) requestResetCredit(ctx context.Context, token store.Token, redeemRequestID string) (int, []byte, *codexQuotaResetResult, error) {
+	if token.IsOpenAIKey() {
+		return 0, nil, nil, errQuotaTokenUnavailable
+	}
 	if token.IsAgentIdentity() {
 		return s.requestAgentIdentityResetCredit(ctx, token, redeemRequestID)
 	}

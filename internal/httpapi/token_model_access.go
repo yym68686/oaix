@@ -168,7 +168,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 	representativeOwners := make(map[string]int64)
 	if admin && a.tokens != nil {
 		for _, runtimeToken := range a.tokens.Snapshot().Ready {
-			if runtimeToken == nil || runtimeToken.Token.OwnerUserID <= 0 {
+			if runtimeToken == nil || runtimeToken.Token.OwnerUserID <= 0 || runtimeToken.Token.IsOpenAIKey() {
 				continue
 			}
 			plan := store.CanonicalTokenPlan("")

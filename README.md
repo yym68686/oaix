@@ -122,6 +122,8 @@ go run ./cmd/oaix-migrate
 go run ./cmd/oaix-gateway
 ```
 
+在「导入 Key」中可以逐行粘贴 OpenAI 官方 API Key（`sk-…`），也可以粘贴或上传包含 `api_key`、`OPENAI_API_KEY` 字段的 JSON 对象或对象数组。只导入属于自己的官方密钥。导入时仅检查格式并按用户去重，新密钥默认私有。手动测试和实际调用会访问 `https://api.openai.com` 并按项目用量计费。官方密钥不参与 ChatGPT 额度查询、OAuth 刷新或 sub2api 的 OAuth 同步。
+
 导入本地 access token 文件并启动：
 
 ```bash

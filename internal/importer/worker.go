@@ -173,6 +173,12 @@ type TokenPayloadValidator struct {
 
 func (v TokenPayloadValidator) Validate(ctx context.Context, item store.ImportItem) (ValidatedItem, error) {
 	payload, _ := importpayload.CleanCredentials(flattenNestedCredentialsPayload(item.Payload))
+	if key, handled := importpayload.OpenAIKeyPayload(payload); handled {
+		if key == nil {
+			return ValidatedItem{}, fmt.Errorf("import item %d has an invalid OpenAI API key or provider", item.ID)
+		}
+		return ValidatedItem{AccessToken: importpayload.String(key, "access_token"), Action: "upsert_openai_api_key", Payload: key}, nil
+	}
 	item.Payload = payload
 	if _, ok := agentidentity.NormalizePayload(payload); ok {
 		return AgentIdentityValidator{}.Validate(ctx, item)

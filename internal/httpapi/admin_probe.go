@@ -180,6 +180,10 @@ func (a *App) probeTokenWithAccess(parent context.Context, token store.Token, re
 			failureMessage = "测试确认 Agent runtime 已被删除，但保存禁用状态失败。"
 			resultMessage = "测试失败：上游明确返回 Agent runtime 已被删除，当前已标记为禁用。"
 		}
+		if token.IsOpenAIKey() && attempt.ErrorCode == "invalid_api_key" {
+			failureMessage = "OpenAI API Key 无效，保存禁用状态失败。"
+			resultMessage = "OpenAI 已拒绝此 API Key，当前已禁用。"
+		}
 		if attempt.ErrorCode == "agent_identity_auth_rejected" {
 			failureMessage = "测试确认 Agent Identity 鉴权已被上游拒绝，但保存禁用状态失败。"
 			resultMessage = "测试失败：Agent Identity 鉴权被上游拒绝，当前已标记为禁用。"
@@ -199,7 +203,9 @@ func (a *App) probeTokenWithAccess(parent context.Context, token store.Token, re
 		return tokenProbeResultForAttempt(token, "inconclusive", statusCode, "测试在完整终止事件前被取消，当前状态未改变。", attempt.Detail, model, attempt)
 	case tokenProbeAuthRejected:
 		message := "刷新凭据后上游仍拒绝鉴权，当前状态未改变。"
-		if attempt.ErrorCode == "oauth_refresh_unavailable" {
+		if token.IsOpenAIKey() {
+			message = "OpenAI 拒绝了请求，请检查 API Key 和模型权限。当前状态未改变。"
+		} else if attempt.ErrorCode == "oauth_refresh_unavailable" {
 			message = "上游拒绝鉴权，且当前账号没有可用的 OAuth 刷新凭据；账号状态未改变。"
 		}
 		return tokenProbeResultForAttempt(token, "inconclusive", statusCode, message, attempt.Detail, model, attempt)
