@@ -649,16 +649,9 @@ func TestDeleteDisabledTokensScopeWithDatabase(t *testing.T) {
 	}
 
 	resp := h.request(t, http.MethodDelete, "/api/tokens/disabled", keyA.PlaintextKey, "")
-	expectStatus(t, resp, http.StatusOK)
-	var payload struct {
-		Deleted    int     `json:"deleted"`
-		DeletedIDs []int64 `json:"deleted_ids"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if payload.Deleted != 2 || len(payload.DeletedIDs) != 2 {
+	payload := expectStatus(t, resp, http.StatusOK)
+	deletedIDs, _ := payload["deleted_ids"].([]any)
+	if payload["deleted"] != float64(2) || len(deletedIDs) != 2 {
 		t.Fatalf("deleted payload = %#v", payload)
 	}
 	if _, err := h.db.GetToken(ctx, activeA.ID); err != nil {

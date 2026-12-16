@@ -28,6 +28,12 @@ func NewFakeUpstream() *FakeUpstream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.WriteHeader(http.StatusOK)
+			if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
+				if tool, ok := tools[0].(map[string]any); ok && tool["type"] == "image_generation" {
+					_, _ = w.Write([]byte(`data: {"type":"response.completed","response":{"id":"resp_fake","output":[{"type":"image_generation_call","result":"QUJD","output_format":"png"}]}}` + "\n\n"))
+					return
+				}
+			}
 			flusher, _ := w.(http.Flusher)
 			for _, chunk := range []string{
 				"event: response.output_text.delta\ndata: {\"delta\":\"ok\"}\n\n",
