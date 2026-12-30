@@ -252,7 +252,7 @@ func TestFastEligibilityResolvesColdCapabilitiesOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolverCalls := 0
-	manager.SetFastCapabilityResolver(func(_ context.Context, ownerUserID int64) error {
+	manager.SetCapabilityResolver(func(_ context.Context, ownerUserID int64, _ bool) error {
 		resolverCalls++
 		manager.SetPlanModelCapabilities(ownerUserID, pro, "0.153.2", []string{"gpt-5.5"}, time.Now().UTC().Add(time.Hour))
 		return nil
@@ -363,7 +363,7 @@ func TestMarketplaceModelEligibilityDoesNotProbeBuyerCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolverCalls := 0
-	manager.SetFastCapabilityResolver(func(_ context.Context, _ int64) error {
+	manager.SetCapabilityResolver(func(_ context.Context, _ int64, _ bool) error {
 		resolverCalls++
 		return nil
 	})

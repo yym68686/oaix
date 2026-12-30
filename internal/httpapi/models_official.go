@@ -95,7 +95,7 @@ func (a *App) writeOfficialModelsCatalog(w http.ResponseWriter, r *http.Request,
 		a.logOfficialModelsFailure("resolve owner", 0, clientVersion, err)
 		return false, err
 	}
-	entry, cacheState, err := a.resolveOfficialModelsCatalog(r.Context(), ownerUserID, clientVersion)
+	entry, cacheState, err := a.resolveOfficialModelsCatalog(r.Context(), ownerUserID, clientVersion, false)
 	if err != nil {
 		a.logOfficialModelsFailure("fetch catalog", ownerUserID, clientVersion, err)
 		if errors.Is(err, errNoAvailableModelPlans) {
@@ -128,7 +128,7 @@ func (a *App) writeOfficialModelsCatalog(w http.ResponseWriter, r *http.Request,
 	return true, nil
 }
 
-func (a *App) resolveOfficialModelsCatalog(ctx context.Context, ownerUserID int64, clientVersion string) (officialModelsCacheEntry, string, error) {
+func (a *App) resolveOfficialModelsCatalog(ctx context.Context, ownerUserID int64, clientVersion string, waitForRefresh bool) (officialModelsCacheEntry, string, error) {
 	plans := a.tokens.AvailablePlansForOwner(ownerUserID)
 	if len(plans) == 0 {
 		if err := a.tokens.RefreshOwner(ctx, ownerUserID); err != nil {
@@ -144,7 +144,7 @@ func (a *App) resolveOfficialModelsCatalog(ctx context.Context, ownerUserID int6
 	for _, plan := range plans {
 		plan := plan
 		go func() {
-			entry, cacheState, err := a.resolveOfficialModelsPlanCatalog(ctx, ownerUserID, plan, clientVersion)
+			entry, cacheState, err := a.resolveOfficialModelsPlanCatalog(ctx, ownerUserID, plan, clientVersion, waitForRefresh)
 			results <- officialModelsPlanResult{entry: entry, cacheState: cacheState, err: err}
 		}()
 	}
@@ -197,7 +197,7 @@ func betterOfficialModelsResult(candidate, current officialModelsPlanResult) boo
 	return candidate.entry.plan < current.entry.plan
 }
 
-func (a *App) resolveOfficialModelsPlanCatalog(ctx context.Context, ownerUserID int64, plan, clientVersion string) (officialModelsCacheEntry, string, error) {
+func (a *App) resolveOfficialModelsPlanCatalog(ctx context.Context, ownerUserID int64, plan, clientVersion string, waitForRefresh bool) (officialModelsCacheEntry, string, error) {
 	cacheKey := officialModelsCacheKey(ownerUserID, plan, clientVersion)
 	now := time.Now().UTC()
 	if entry, ok := a.modelCatalog.cached(cacheKey, now, false); ok {
@@ -230,8 +230,10 @@ func (a *App) resolveOfficialModelsPlanCatalog(ctx context.Context, ownerUserID 
 	if entry, ok := a.modelCatalog.cached(cacheKey, time.Now().UTC(), false); ok {
 		return entry, "hit", nil
 	}
-	if stale, ok := a.modelCatalog.cached(cacheKey, now, true); ok {
-		return stale, "stale", nil
+	if !waitForRefresh {
+		if stale, ok := a.modelCatalog.cached(cacheKey, now, true); ok {
+			return stale, "stale", nil
+		}
 	}
 
 	waitTimeout := a.modelCatalog.waitTimeout

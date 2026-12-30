@@ -166,7 +166,7 @@ func (a *App) ownerModelIDs(r *http.Request, version string) ([]string, string) 
 	if err != nil || owner <= 0 {
 		return advertisedModelIDs(), "static-fallback"
 	}
-	_, state, err := a.resolveOfficialModelsCatalog(r.Context(), owner, version)
+	_, state, err := a.resolveOfficialModelsCatalog(r.Context(), owner, version, false)
 	if err != nil && !errors.Is(err, errNoAvailableModelPlans) {
 		a.logOfficialModelsFailure("list models", owner, version, err)
 	}

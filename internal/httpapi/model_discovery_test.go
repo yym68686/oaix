@@ -141,14 +141,11 @@ func TestCatalogRefreshFromOrdinaryTraffic(t *testing.T) {
 		t.Fatal("unknown model matched")
 	}
 	time.Sleep(5 * time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
-	for lookup() != 1 && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
-	}
 	if lookup() != 1 {
-		t.Fatal("stale capability blocked new model")
+		t.Fatal("stale capability blocked the first request for a new model")
 	}
 	time.Sleep(5 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for calls.Load() < 3 && time.Now().Before(deadline) {
 		lookup()
 		time.Sleep(2 * time.Millisecond)
@@ -160,5 +157,50 @@ func TestCatalogRefreshFromOrdinaryTraffic(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("refresh requests=%d", calls.Load())
+	}
+}
+
+func TestFastModelJoinsPendingCatalogRefresh(t *testing.T) {
+	const owner = 78
+	app := modelsCatalogTestApp(t, owner, []store.Token{modelsCatalogToken(1, owner, "pro", "test", "test")})
+	var calls atomic.Int32
+	started := make(chan struct{})
+	pending, release := context.WithCancel(context.Background())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			io.WriteString(w, `{"models":[{"slug":"regular"}]}`)
+		case 2:
+			close(started)
+			<-pending.Done()
+			io.WriteString(w, `{"models":[{"slug":"regular","service_tiers":[{"id":"priority"}]}]}`)
+		default:
+			t.Error("parallel lookups should share a single refresh")
+		}
+	}))
+	defer server.Close()
+	defer release()
+	app.modelCatalog.upstreamURL = server.URL
+	app.modelCatalog.cacheTTL = time.Nanosecond
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	intent := tokens.Intent{OwnerUserID: owner, Model: "regular"}
+	for i := 0; i < 2; i++ {
+		eligible, err := app.tokens.ModelEligibleTokenIDs(ctx, intent, intent.Model, time.Now())
+		if err != nil || len(eligible) != 1 {
+			t.Fatalf("known model blocked by refresh: %v %v", eligible, err)
+		}
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("background refresh did not start")
+	}
+	intent.RequireFast = true
+	// A second lookup must not return the stale non-Fast answer.
+	time.AfterFunc(10*time.Millisecond, release)
+	eligible, err := app.tokens.FastEligibleTokenIDs(ctx, intent, intent.Model, time.Now())
+	if err != nil || len(eligible) != 1 || calls.Load() != 2 {
+		t.Fatalf("Fast lookup did not join refresh: %v %v, calls=%d", eligible, err, calls.Load())
 	}
 }

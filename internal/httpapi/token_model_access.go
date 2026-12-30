@@ -164,7 +164,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 		ownerID = *scope.OwnerUserID
 	}
 	if ownerID > 0 && a.tokens != nil && a.modelCatalog != nil {
-		_, _, _ = a.resolveOfficialModelsCatalog(ctx, ownerID, version)
+		_, _, _ = a.resolveOfficialModelsCatalog(ctx, ownerID, version, false)
 	}
 	representativeOwners := make(map[string]int64)
 	if admin && a.tokens != nil {
@@ -188,7 +188,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 				wait.Add(1)
 				go func() {
 					defer wait.Done()
-					_, _, _ = a.resolveOfficialModelsPlanCatalog(ctx, representativeOwnerID, plan, version)
+					_, _, _ = a.resolveOfficialModelsPlanCatalog(ctx, representativeOwnerID, plan, version, false)
 				}()
 			}
 			wait.Wait()

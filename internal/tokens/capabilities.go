@@ -10,7 +10,7 @@ import (
 
 const unknownPlanKey = "unknown"
 
-type FastCapabilityResolver func(ctx context.Context, ownerUserID int64) error
+type CapabilityResolver func(ctx context.Context, ownerUserID int64, waitForRefresh bool) error
 
 type planCapabilityKey struct {
 	ownerUserID int64
@@ -129,7 +129,7 @@ func (m *Manager) ModelEligibleTokenIDs(ctx context.Context, intent Intent, mode
 	if err != nil {
 		return eligible, err
 	}
-	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, now, false)
+	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, model, now, false)
 	m.capabilityMu.RLock()
 	defer m.capabilityMu.RUnlock()
 	for _, token := range snapshot.Ready {
@@ -160,12 +160,12 @@ func (m *Manager) RefreshModelCatalogsOnNextUse() {
 
 // A plan's refresh deadline is independent of the longer outage grace period.
 // Check all ready plans so an existing subscription cannot hide a newly added one.
-func (m *Manager) refreshCapabilities(ctx context.Context, snapshot *Snapshot, intent Intent, now time.Time, fast bool) error {
+func (m *Manager) refreshCapabilities(ctx context.Context, snapshot *Snapshot, intent Intent, model string, now time.Time, fast bool) error {
 	if intent.OwnerUserID <= 0 || isMarketplaceSelection(intent.SelectionMode) {
 		return nil
 	}
 	m.capabilityMu.RLock()
-	resolver := m.fastResolver
+	resolver := m.catalogResolver
 	due := false
 	for _, token := range snapshot.Ready {
 		if token == nil || token.Token.IsOpenAIKey() {
@@ -178,21 +178,42 @@ func (m *Manager) refreshCapabilities(ctx context.Context, snapshot *Snapshot, i
 			break
 		}
 	}
-	m.capabilityMu.RUnlock()
-	if due && resolver != nil {
-		return resolver(ctx, intent.OwnerUserID)
+	if !due || resolver == nil {
+		m.capabilityMu.RUnlock()
+		return nil
 	}
-	return nil
+	// Keep known models on the fast path. When the stale catalog would
+	// reject the request, join the refresh before deciding eligibility.
+	waitForRefresh := true
+	policy := Intent{OwnerUserID: intent.OwnerUserID, TargetTokenID: intent.TargetTokenID, RequiredPlan: intent.RequiredPlan, Model: model}
+	for _, token := range snapshot.Ready {
+		if !tokenMatchesIntent(token, policy) || token.Token.IsOpenAIKey() {
+			continue
+		}
+		capability, ok := m.capabilities[planCapabilityKey{ownerUserID: token.Token.OwnerUserID, plan: planKeyForToken(token)}]
+		if !ok || capabilityExpired(capability, now) {
+			continue
+		}
+		models := capability.models
+		if fast {
+			models = capability.fastModels
+		}
+		if fastModelSetMatches(models, model) {
+			waitForRefresh = false
+			break
+		}
+	}
+	m.capabilityMu.RUnlock()
+	return resolver(ctx, intent.OwnerUserID, waitForRefresh)
 }
 
-// SetFastCapabilityResolver installs the on-demand catalog probe used when a
-// Fast request arrives before this process has observed any plan capability.
-func (m *Manager) SetFastCapabilityResolver(resolver FastCapabilityResolver) {
+// SetCapabilityResolver installs the on-demand probe for normal and Fast requests.
+func (m *Manager) SetCapabilityResolver(resolver CapabilityResolver) {
 	if m == nil {
 		return
 	}
 	m.capabilityMu.Lock()
-	m.fastResolver = resolver
+	m.catalogResolver = resolver
 	m.capabilityMu.Unlock()
 }
 
@@ -228,7 +249,7 @@ func (m *Manager) FastEligibleTokenIDs(ctx context.Context, intent Intent, model
 	if err != nil {
 		return eligible, err
 	}
-	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, now, true)
+	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, model, now, true)
 	m.capabilityMu.RLock()
 	defer m.capabilityMu.RUnlock()
 	for _, token := range snapshot.Ready {

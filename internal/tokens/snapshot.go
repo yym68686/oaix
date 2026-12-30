@@ -71,7 +71,7 @@ type Manager struct {
 	capabilityMu     sync.RWMutex
 	capabilities     map[planCapabilityKey]planModelCapability
 	capabilityWrites atomic.Uint64
-	fastResolver     FastCapabilityResolver
+	catalogResolver  CapabilityResolver
 	modelLossMu      sync.RWMutex
 	modelLosses      map[tokenModelCapabilityKey]tokenModelCapabilityLoss
 }
