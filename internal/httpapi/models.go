@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/yym68686/oaix/internal/modelaccess"
+	"github.com/yym68686/oaix/internal/store"
 )
 
 const (
@@ -117,8 +120,12 @@ type codexModelProfile struct {
 }
 
 func (a *App) models(w http.ResponseWriter, r *http.Request) {
-	modelIDs := advertisedModelIDs()
-	if clientVersion := strings.TrimSpace(r.URL.Query().Get("client_version")); clientVersion != "" {
+	version := a.catalogVersion()
+	w.Header().Set("X-OAIX-Models-Client-Version", version)
+	if strings.TrimSpace(r.URL.Query().Get("client_version")) != "" {
+		// The query selects the Codex wire format. Keep discovery and routing
+		// on the same stable version, regardless of caller-provided versions.
+		clientVersion := version
 		if wrote, err := a.writeOfficialModelsCatalog(w, r, clientVersion); wrote {
 			return
 		} else if err != nil {
@@ -130,10 +137,12 @@ func (a *App) models(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("X-OAIX-Models-Source", "static-fallback")
-		writeJSON(w, http.StatusOK, codexModelsCatalog(modelIDs, a.cachedFastModelsForRequest(r, clientVersion)))
+		writeJSON(w, http.StatusOK, codexModelsCatalog(advertisedModelIDs(), a.cachedFastModelsForRequest(r, clientVersion)))
 		return
 	}
 
+	modelIDs, source := a.ownerModelIDs(r, version)
+	w.Header().Set("X-OAIX-Models-Source", source)
 	created := time.Now().UnixMilli()
 	data := make([]openAIModelInfo, 0, len(modelIDs))
 	for _, id := range modelIDs {
@@ -145,6 +154,71 @@ func (a *App) models(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, openAIModelsResponse{Object: "list", Data: data})
+}
+
+// OpenAI clients need the union of all usable plans, not just the one
+// selected for Codex metadata. Respect an explicitly empty allow-list.
+func (a *App) ownerModelIDs(r *http.Request, version string) ([]string, string) {
+	if a.tokens == nil || a.modelCatalog == nil {
+		return advertisedModelIDs(), "static-fallback"
+	}
+	owner, err := authFromContext(r.Context()).proxyOwner(r.Context(), a.store)
+	if err != nil || owner <= 0 {
+		return advertisedModelIDs(), "static-fallback"
+	}
+	_, state, err := a.resolveOfficialModelsCatalog(r.Context(), owner, version)
+	if err != nil && !errors.Is(err, errNoAvailableModelPlans) {
+		a.logOfficialModelsFailure("list models", owner, version, err)
+	}
+	source := "official"
+	if err != nil || state == "stale" {
+		source = "official-stale"
+	}
+	seen := make(map[string]bool)
+	type pool struct {
+		plan   string
+		apiKey bool
+	}
+	plans := make(map[pool]bool)
+	now := time.Now().UTC()
+	for _, candidate := range a.tokens.SnapshotForOwner(owner).Ready {
+		if candidate == nil || candidate.Token.OwnerUserID != owner {
+			continue
+		}
+		token := candidate.Token
+		plan := store.CanonicalTokenPlan(stringPtr(token.PlanType))
+		key := pool{plan, token.IsOpenAIKey()}
+		if plans[key] {
+			continue
+		}
+		plans[key] = true
+		available, known := a.tokens.ModelsForOwnerPlan(owner, plan, "", now)
+		if !known || key.apiKey {
+			source = "static-fallback"
+			available = advertisedModelIDs()
+		} else {
+			available = append(available, "gpt-image-2")
+		}
+		for _, id := range available {
+			if token.ModelAccessConfigured {
+				if !modelaccess.Matches(token.AllowedModels, id) {
+					continue
+				}
+			} else if !modelaccess.DefaultAllows(plan, id) {
+				continue
+			}
+			seen[id] = true
+		}
+	}
+	if len(plans) == 0 {
+		return advertisedModelIDs(), "static-fallback"
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, source
 }
 
 func advertisedModelIDs() []string {

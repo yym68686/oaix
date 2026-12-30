@@ -1367,6 +1367,14 @@ func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Att
 	official := attempt.Claim.Token != nil && attempt.Claim.Token.Token.IsOpenAIKey()
 	var req *http.Request
 	var err error
+	bridgeChat := !official && p.chatViaResponses(attempt.Intent)
+	var includeUsage bool
+	if bridgeChat {
+		includeUsage, err = prepareChatAttempt(&attempt)
+		if err != nil {
+			return AttemptResult{Status: http.StatusBadRequest}, err
+		}
+	}
 	if official {
 		req, err = openAIRequest(r, attempt)
 		if err != nil {
@@ -1428,6 +1436,9 @@ func (p *Pipeline) doAttempt(w http.ResponseWriter, r *http.Request, attempt Att
 		}
 	}()
 	p.copySuccessResponseHeaders(w, resp, attempt)
+	if bridgeChat {
+		return p.writeChatResponses(w, resp, attempt, includeUsage)
+	}
 	if attempt.Intent.ImageResponseFormat != "" {
 		if attempt.Intent.Stream {
 			return p.streamImageResponse(w, resp, attempt)

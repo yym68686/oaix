@@ -153,6 +153,7 @@ func (a *App) writeTokenModelAccess(w http.ResponseWriter, r *http.Request, admi
 func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.Request, admin bool, settings store.TokenModelAccessSettings) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	version := a.catalogVersion()
 	var ownerID int64
 	if !admin {
 		auth := authFromContext(r.Context())
@@ -163,7 +164,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 		ownerID = *scope.OwnerUserID
 	}
 	if ownerID > 0 && a.tokens != nil && a.modelCatalog != nil {
-		_, _, _ = a.resolveOfficialModelsCatalog(ctx, ownerID, defaultCodexClientVersion)
+		_, _, _ = a.resolveOfficialModelsCatalog(ctx, ownerID, version)
 	}
 	representativeOwners := make(map[string]int64)
 	if admin && a.tokens != nil {
@@ -187,7 +188,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 				wait.Add(1)
 				go func() {
 					defer wait.Done()
-					_, _, _ = a.resolveOfficialModelsPlanCatalog(ctx, representativeOwnerID, plan, defaultCodexClientVersion)
+					_, _, _ = a.resolveOfficialModelsPlanCatalog(ctx, representativeOwnerID, plan, version)
 				}()
 			}
 			wait.Wait()
@@ -256,7 +257,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 		available := modelaccess.ModelIDs()
 		capabilityKnown := false
 		if ownerID > 0 && a.tokens != nil {
-			if detected, ok := a.tokens.ModelsForOwnerPlan(ownerID, plan, defaultCodexClientVersion, time.Now().UTC()); ok {
+			if detected, ok := a.tokens.ModelsForOwnerPlan(ownerID, plan, "", time.Now().UTC()); ok {
 				available = append([]string(nil), detected...)
 				capabilityKnown = true
 				if modelaccess.DefaultAllows(plan, "gpt-image-2") {
@@ -266,7 +267,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 			}
 		} else if admin && a.tokens != nil {
 			if representativeOwnerID := representativeOwners[plan]; representativeOwnerID > 0 {
-				if detected, ok := a.tokens.ModelsForOwnerPlan(representativeOwnerID, plan, defaultCodexClientVersion, time.Now().UTC()); ok {
+				if detected, ok := a.tokens.ModelsForOwnerPlan(representativeOwnerID, plan, "", time.Now().UTC()); ok {
 					available = append([]string(nil), detected...)
 					capabilityKnown = true
 					if modelaccess.DefaultAllows(plan, "gpt-image-2") {
@@ -328,7 +329,7 @@ func (a *App) writeTokenModelAccessWithSettings(w http.ResponseWriter, r *http.R
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	writeJSON(w, http.StatusOK, map[string]any{
-		"models": models, "plans": plans,
+		"models": models, "plans": plans, "catalog_client_version": version,
 		"plan_models": settings.PlanModels, "updated_at": settings.UpdatedAt,
 		"administrator_plan_models": global.PlanModels,
 	})

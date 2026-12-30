@@ -24,7 +24,7 @@ import { clamp } from "@/lib/format";
 import {
   ADMIN_TOKEN_PROBE_MODEL_SETTING_KEY,
   DEFAULT_TEST_MODEL,
-  TEST_MODEL_SELECT_OPTIONS,
+  testModelOptions,
   USER_TOKEN_PROBE_MODEL_SETTING_KEY,
   testModelFromSettings,
   testModelSettingPayload,
@@ -318,8 +318,8 @@ export function UserSettingsPage({
             <>
               <SelectField
                 label="默认测试模型"
-                onChange={(value) => setProbeModel(value as TestModel)}
-                options={TEST_MODEL_SELECT_OPTIONS}
+                onChange={setProbeModel}
+                options={testModelOptions(modelSettings, probeModel)}
                 value={probeModel}
               />
               <Button className="w-fit" disabled={saving} loading={saving} onClick={() => void saveProbeModel()}>
@@ -882,8 +882,8 @@ export function SettingsPage({
           <PageSectionPanel className="grid gap-4">
             <SelectField
               label="默认测试模型"
-              onChange={(value) => setAdminProbeModel(value as TestModel)}
-              options={TEST_MODEL_SELECT_OPTIONS}
+              onChange={setAdminProbeModel}
+              options={testModelOptions(adminModelSettings, adminProbeModel)}
               value={adminProbeModel}
             />
             <Button className="w-fit" disabled={adminProbeModelSaving} loading={adminProbeModelSaving} onClick={() => void saveAdminProbeModel()}>

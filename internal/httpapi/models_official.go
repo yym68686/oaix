@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/yym68686/oaix/internal/egress"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,11 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/yym68686/oaix/internal/agentidentity"
+	"github.com/yym68686/oaix/internal/egress"
+	"github.com/yym68686/oaix/internal/modelaccess"
 	"github.com/yym68686/oaix/internal/tokens"
 )
 
@@ -35,17 +37,18 @@ const (
 var errNoAvailableModelPlans = errors.New("no available account plans for official models catalog")
 
 type officialModelsCacheEntry struct {
-	body        []byte
-	contentType string
-	etag        string
-	plan        string
-	plans       string
-	fastModels  []string
-	models      []string
-	modelCount  int
-	storedAt    time.Time
-	expiresAt   time.Time
-	staleUntil  time.Time
+	body         []byte
+	contentType  string
+	etag         string
+	plan         string
+	plans        string
+	fastModels   []string
+	models       []string
+	hiddenModels []string
+	modelCount   int
+	storedAt     time.Time
+	expiresAt    time.Time
+	staleUntil   time.Time
 }
 
 type officialModelsPlanResult struct {
@@ -62,7 +65,9 @@ type officialModelsCatalog struct {
 	waitTimeout time.Duration
 	maxAttempts int
 
+	version atomic.Pointer[string]
 	mu      sync.RWMutex
+	retryAt map[string]time.Time
 	entries map[string]officialModelsCacheEntry
 	group   singleflight.Group
 }
@@ -76,6 +81,7 @@ func newOfficialModelsCatalog() *officialModelsCatalog {
 		waitTimeout: officialModelsWaitTimeout,
 		maxAttempts: officialModelsMaxAttempts,
 		entries:     make(map[string]officialModelsCacheEntry),
+		retryAt:     make(map[string]time.Time),
 	}
 }
 
@@ -198,6 +204,13 @@ func (a *App) resolveOfficialModelsPlanCatalog(ctx context.Context, ownerUserID 
 		return entry, "hit", nil
 	}
 
+	if a.modelCatalog.backingOff(cacheKey, now) {
+		if stale, ok := a.modelCatalog.cached(cacheKey, now, true); ok {
+			return stale, "stale", nil
+		}
+		return officialModelsCacheEntry{}, "", errors.New("official model catalog refresh deferred")
+	}
+
 	result := a.modelCatalog.group.DoChan(cacheKey, func() (any, error) {
 		if entry, ok := a.modelCatalog.cached(cacheKey, time.Now().UTC(), false); ok {
 			return entry, nil
@@ -206,6 +219,8 @@ func (a *App) resolveOfficialModelsPlanCatalog(ctx context.Context, ownerUserID 
 		defer cancel()
 		entry, err := a.fetchOfficialModelsPlanCatalog(fetchCtx, ownerUserID, plan, clientVersion)
 		if err != nil {
+			a.modelCatalog.recordFailure(cacheKey)
+			a.logOfficialModelsFailure("refresh plan", ownerUserID, clientVersion, err)
 			return officialModelsCacheEntry{}, err
 		}
 		a.modelCatalog.store(cacheKey, entry)
@@ -268,7 +283,13 @@ func (a *App) fetchOfficialModelsPlanCatalog(ctx context.Context, ownerUserID in
 		claim.Release()
 		if fetchErr == nil {
 			entry.plan = plan
-			a.tokens.SetPlanModelCatalog(ownerUserID, plan, clientVersion, entry.models, entry.fastModels, entry.staleUntil)
+			// A client-specific response must never replace the gateway's routing policy.
+			if clientVersion == a.catalogVersion() {
+				a.tokens.PublishPlanCatalog(ownerUserID, plan, tokens.PlanCatalog{
+					ClientVersion: clientVersion, Models: entry.models, FastModels: entry.fastModels,
+					HiddenModels: entry.hiddenModels, RefreshAfter: entry.expiresAt, ValidUntil: entry.staleUntil,
+				})
+			}
 			return entry, nil
 		}
 		lastErr = fmt.Errorf("token %d: %w", tokenID, fetchErr)
@@ -280,10 +301,10 @@ func (a *App) fetchOfficialModelsPlanCatalog(ctx context.Context, ownerUserID in
 }
 
 func (a *App) fetchOfficialModelsWithClaim(ctx context.Context, claim *tokens.Claim, clientVersion string) (officialModelsCacheEntry, error) {
-	ctx = egress.ForToken(ctx, a.store, claim.TokenID())
 	if claim == nil || claim.Token == nil {
 		return officialModelsCacheEntry{}, errors.New("official models token claim is unavailable")
 	}
+	ctx = egress.ForToken(ctx, a.store, claim.TokenID())
 	requestURL, err := url.Parse(a.modelCatalog.upstreamURL)
 	if err != nil {
 		return officialModelsCacheEntry{}, err
@@ -319,7 +340,7 @@ func (a *App) fetchOfficialModelsWithClaim(ctx context.Context, claim *tokens.Cl
 		req.Header.Set("Authorization", authorization.Value)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Originator", codexOriginator)
-		req.Header.Set("User-Agent", codexUserAgent)
+		req.Header.Set("User-Agent", codexOriginator+"/"+clientVersion+codexAgentSuffix)
 		if isAgentIdentity {
 			req.Header.Set("Version", clientVersion)
 		}
@@ -364,11 +385,11 @@ func (a *App) fetchOfficialModelsWithClaim(ctx context.Context, claim *tokens.Cl
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return officialModelsCacheEntry{}, fmt.Errorf("official models status %d", resp.StatusCode)
 		}
-		models, fastModels, modelCount, err := officialModelCapabilities(body)
+		models, fastModels, hidden, err := parseOfficialModelCapabilities(body)
 		if err != nil {
 			return officialModelsCacheEntry{}, fmt.Errorf("decode official models response: %w", err)
 		}
-		if modelCount == 0 {
+		if len(models) == 0 {
 			return officialModelsCacheEntry{}, errors.New("official models response contains no models")
 		}
 
@@ -386,16 +407,17 @@ func (a *App) fetchOfficialModelsWithClaim(ctx context.Context, claim *tokens.Cl
 			plan = strings.TrimSpace(*token.PlanType)
 		}
 		return officialModelsCacheEntry{
-			body:        append([]byte(nil), body...),
-			contentType: resp.Header.Get("Content-Type"),
-			etag:        resp.Header.Get("ETag"),
-			plan:        plan,
-			fastModels:  fastModels,
-			models:      models,
-			modelCount:  modelCount,
-			storedAt:    now,
-			expiresAt:   now.Add(cacheTTL),
-			staleUntil:  now.Add(staleTTL),
+			body:         append([]byte(nil), body...),
+			contentType:  resp.Header.Get("Content-Type"),
+			etag:         resp.Header.Get("ETag"),
+			plan:         plan,
+			fastModels:   fastModels,
+			models:       models,
+			modelCount:   len(models),
+			hiddenModels: hidden,
+			storedAt:     now,
+			expiresAt:    now.Add(cacheTTL),
+			staleUntil:   now.Add(staleTTL),
 		}, nil
 	}
 }
@@ -410,30 +432,45 @@ func officialFastModels(body []byte) ([]string, int, error) {
 }
 
 func officialModelCapabilities(body []byte) ([]string, []string, int, error) {
+	models, fast, _, err := parseOfficialModelCapabilities(body)
+	return models, fast, len(models), err
+}
+
+func parseOfficialModelCapabilities(body []byte) ([]string, []string, []string, error) {
+	var hidden []string
 	var payload struct {
 		Models []json.RawMessage `json:"models"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, err
 	}
 	models := make([]string, 0, len(payload.Models))
 	fastModels := make([]string, 0)
 	for _, rawModel := range payload.Models {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(rawModel, &fields); err != nil {
-			return nil, nil, 0, err
+			return nil, nil, nil, err
 		}
 		var slug string
 		if err := json.Unmarshal(fields["slug"], &slug); err != nil || strings.TrimSpace(slug) == "" {
 			continue
 		}
-		model := strings.TrimSpace(slug)
+		model, err := modelaccess.NormalizeModel(slug)
+		if err != nil {
+			continue
+		}
+		if string(fields["supported_in_api"]) == "false" {
+			continue
+		}
 		models = append(models, model)
+		if string(fields["visibility"]) == `"hide"` {
+			hidden = append(hidden, model)
+		}
 		if officialModelHasFastTier(fields) {
 			fastModels = append(fastModels, model)
 		}
 	}
-	return models, fastModels, len(payload.Models), nil
+	return models, fastModels, hidden, nil
 }
 
 func officialModelHasFastTier(fields map[string]json.RawMessage) bool {
@@ -487,11 +524,32 @@ func (c *officialModelsCatalog) cached(key string, now time.Time, allowStale boo
 	return entry, true
 }
 
+func (c *officialModelsCatalog) backingOff(key string, now time.Time) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return now.Before(c.retryAt[key])
+}
+
+func (c *officialModelsCatalog) recordFailure(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for k, until := range c.retryAt {
+		if !now.Before(until) {
+			delete(c.retryAt, k)
+		}
+	}
+	if len(c.retryAt) < officialModelsMaxEntries {
+		c.retryAt[key] = now.Add(time.Minute)
+	}
+}
+
 func (c *officialModelsCatalog) store(key string, entry officialModelsCacheEntry) {
 	entry.body = append([]byte(nil), entry.body...)
 	entry.models = append([]string(nil), entry.models...)
 	entry.fastModels = append([]string(nil), entry.fastModels...)
 	c.mu.Lock()
+	delete(c.retryAt, key)
 	_, exists := c.entries[key]
 	if !exists && len(c.entries) >= officialModelsMaxEntries {
 		oldestKey := ""

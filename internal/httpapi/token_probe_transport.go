@@ -102,7 +102,7 @@ func (a *App) executeTokenProbe(parent context.Context, token store.Token, model
 	if !token.IsOpenAIKey() {
 		req.Header.Set("Openai-Beta", "responses=experimental")
 		req.Header.Set("Originator", codexOriginator)
-		req.Header.Set("User-Agent", codexUserAgent)
+		req.Header.Set("User-Agent", codexOriginator+"/"+a.catalogVersion()+codexAgentSuffix)
 		req.Header.Set("Session_id", fmt.Sprintf("oaix-admin-probe-%d", token.ID))
 	}
 	if !token.IsOpenAIKey() && authorization.AccountID != "" {

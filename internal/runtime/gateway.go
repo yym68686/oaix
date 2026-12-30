@@ -106,6 +106,7 @@ func RunGateway(ctx context.Context) error {
 		go func() { defer close(ticketDone); tickets.Run(ticketCtx) }()
 		defer func() { cancelTickets(); <-ticketDone }()
 	}
+	go app.RunCatalogVersionUpdates(ctx)
 	app.StartQuotaRecovery(ctx)
 	app.Start401Recovery(ctx)
 	connectionIDs := observability.NewConnectionIDGenerator()

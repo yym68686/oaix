@@ -27,8 +27,6 @@ const (
 	userProbeModelSettingKey   = "token_probe_model"
 )
 
-var supportedTokenProbeModels = modelaccess.TextModelIDs()
-
 func (a *App) listTokenQuota(w http.ResponseWriter, r *http.Request) {
 	ids, err := parseAdminTokenIDs(r.URL.Query().Get("ids"), 100)
 	if err != nil {
@@ -312,16 +310,11 @@ func tokenProbeModelFromSetting(raw json.RawMessage) string {
 }
 
 func normalizeConfiguredTokenProbeModel(value string) string {
-	model := strings.TrimSpace(value)
-	if model == "" {
+	model, err := modelaccess.NormalizeModel(value)
+	if err != nil || strings.HasPrefix(model, "gpt-image-") {
 		return ""
 	}
-	for _, supported := range supportedTokenProbeModels {
-		if model == supported {
-			return model
-		}
-	}
-	return ""
+	return model
 }
 
 func (a *App) markProbeSuccess(observed store.Token, probed store.Token, statusCode int, model string) error {

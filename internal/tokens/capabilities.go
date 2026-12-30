@@ -22,21 +22,32 @@ type planModelCapability struct {
 	models        map[string]struct{}
 	catalogKnown  bool
 	fastModels    map[string]struct{}
+	hidden        map[string]bool
+	refreshAfter  time.Time
 	validUntil    time.Time
 }
 
-// SetPlanModelCapabilities records the last successful official catalog for a
-// plan. Capabilities stay owner-scoped so one workspace's policy cannot grant
-// Fast routing to another workspace that happens to use the same plan name.
+// PlanCatalog belongs to one subscription plan within one owner's pool.
+// Hidden tools can still be addressed by Codex without appearing in model pickers.
+type PlanCatalog struct {
+	ClientVersion                    string
+	Models, FastModels, HiddenModels []string
+	RefreshAfter, ValidUntil         time.Time
+}
+
 func (m *Manager) SetPlanModelCapabilities(ownerUserID int64, plan, clientVersion string, fastModels []string, validUntil time.Time) {
-	m.setPlanModelCatalog(ownerUserID, plan, clientVersion, nil, fastModels, validUntil, false)
+	m.setPlanModelCatalog(ownerUserID, plan, PlanCatalog{ClientVersion: clientVersion, FastModels: fastModels, ValidUntil: validUntil}, false)
 }
 
 func (m *Manager) SetPlanModelCatalog(ownerUserID int64, plan, clientVersion string, availableModels, fastModels []string, validUntil time.Time) {
-	m.setPlanModelCatalog(ownerUserID, plan, clientVersion, availableModels, fastModels, validUntil, true)
+	m.PublishPlanCatalog(ownerUserID, plan, PlanCatalog{ClientVersion: clientVersion, Models: availableModels, FastModels: fastModels, ValidUntil: validUntil})
 }
 
-func (m *Manager) setPlanModelCatalog(ownerUserID int64, plan, clientVersion string, availableModels, fastModels []string, validUntil time.Time, catalogKnown bool) {
+func (m *Manager) PublishPlanCatalog(ownerUserID int64, plan string, catalog PlanCatalog) {
+	m.setPlanModelCatalog(ownerUserID, plan, catalog, true)
+}
+
+func (m *Manager) setPlanModelCatalog(ownerUserID int64, plan string, catalog PlanCatalog, catalogKnown bool) {
 	if m == nil || ownerUserID <= 0 {
 		return
 	}
@@ -44,17 +55,21 @@ func (m *Manager) setPlanModelCatalog(ownerUserID int64, plan, clientVersion str
 		ownerUserID: ownerUserID,
 		plan:        normalizePlanKey(plan),
 	}
-	models := make(map[string]struct{}, len(availableModels))
-	for _, model := range availableModels {
+	models := make(map[string]struct{}, len(catalog.Models))
+	for _, model := range catalog.Models {
 		if normalized := normalizeModelKey(model); normalized != "" {
 			models[normalized] = struct{}{}
 		}
 	}
-	fast := make(map[string]struct{}, len(fastModels))
-	for _, model := range fastModels {
+	fast := make(map[string]struct{}, len(catalog.FastModels))
+	for _, model := range catalog.FastModels {
 		if normalized := normalizeModelKey(model); normalized != "" {
 			fast[normalized] = struct{}{}
 		}
+	}
+	hidden := make(map[string]bool, len(catalog.HiddenModels))
+	for _, model := range catalog.HiddenModels {
+		hidden[normalizeModelKey(model)] = true
 	}
 	m.capabilityMu.Lock()
 	now := time.Now().UTC()
@@ -65,16 +80,18 @@ func (m *Manager) setPlanModelCatalog(ownerUserID int64, plan, clientVersion str
 			}
 		}
 	}
-	if existing, ok := m.capabilities[key]; ok && !capabilityExpired(existing, now) && compareClientVersions(clientVersion, existing.clientVersion) < 0 {
+	if existing, ok := m.capabilities[key]; ok && !capabilityExpired(existing, now) && CompareClientVersions(catalog.ClientVersion, existing.clientVersion) < 0 {
 		m.capabilityMu.Unlock()
 		return
 	}
 	m.capabilities[key] = planModelCapability{
-		clientVersion: strings.TrimSpace(clientVersion),
+		clientVersion: strings.TrimSpace(catalog.ClientVersion),
 		models:        models,
 		catalogKnown:  catalogKnown,
 		fastModels:    fast,
-		validUntil:    validUntil,
+		refreshAfter:  catalog.RefreshAfter,
+		validUntil:    catalog.ValidUntil,
+		hidden:        hidden,
 	}
 	m.capabilityMu.Unlock()
 }
@@ -92,7 +109,9 @@ func (m *Manager) ModelsForOwnerPlan(ownerUserID int64, plan, clientVersion stri
 	}
 	models := make([]string, 0, len(capability.models))
 	for model := range capability.models {
-		models = append(models, model)
+		if !capability.hidden[model] {
+			models = append(models, model)
+		}
 	}
 	sort.Strings(models)
 	return models, true
@@ -110,14 +129,7 @@ func (m *Manager) ModelEligibleTokenIDs(ctx context.Context, intent Intent, mode
 	if err != nil {
 		return eligible, err
 	}
-	m.capabilityMu.RLock()
-	known := m.anyModelCapabilityKnownLocked(snapshot, now)
-	resolver := m.fastResolver
-	m.capabilityMu.RUnlock()
-	var resolveErr error
-	if !known && resolver != nil && intent.OwnerUserID > 0 && !isMarketplaceSelection(intent.SelectionMode) && len(m.AvailablePlansForOwner(intent.OwnerUserID)) > 0 {
-		resolveErr = resolver(ctx, intent.OwnerUserID)
-	}
+	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, now, false)
 	m.capabilityMu.RLock()
 	defer m.capabilityMu.RUnlock()
 	for _, token := range snapshot.Ready {
@@ -125,27 +137,52 @@ func (m *Manager) ModelEligibleTokenIDs(ctx context.Context, intent Intent, mode
 			continue
 		}
 		capability, ok := m.capabilities[planCapabilityKey{ownerUserID: token.Token.OwnerUserID, plan: planKeyForToken(token)}]
-		if !ok || !capability.catalogKnown || capabilityExpired(capability, now) || fastModelSetMatches(capability.models, model) {
+		if token.Token.IsOpenAIKey() || !ok || !capability.catalogKnown || capabilityExpired(capability, now) || fastModelSetMatches(capability.models, model) {
 			eligible[token.Token.ID] = struct{}{}
 		}
 	}
 	return eligible, resolveErr
 }
 
-func (m *Manager) anyModelCapabilityKnownLocked(snapshot *Snapshot, now time.Time) bool {
-	if snapshot == nil {
-		return false
+// RefreshModelCatalogsOnNextUse keeps the last good capabilities usable until
+// a request for that owner can discover the new version's catalog.
+func (m *Manager) RefreshModelCatalogsOnNextUse() {
+	if m == nil {
+		return
 	}
+	m.capabilityMu.Lock()
+	defer m.capabilityMu.Unlock()
+	for key, capability := range m.capabilities {
+		capability.refreshAfter = time.Now()
+		m.capabilities[key] = capability
+	}
+}
+
+// A plan's refresh deadline is independent of the longer outage grace period.
+// Check all ready plans so an existing subscription cannot hide a newly added one.
+func (m *Manager) refreshCapabilities(ctx context.Context, snapshot *Snapshot, intent Intent, now time.Time, fast bool) error {
+	if intent.OwnerUserID <= 0 || isMarketplaceSelection(intent.SelectionMode) {
+		return nil
+	}
+	m.capabilityMu.RLock()
+	resolver := m.fastResolver
+	due := false
 	for _, token := range snapshot.Ready {
-		if token == nil {
+		if token == nil || token.Token.IsOpenAIKey() {
 			continue
 		}
 		capability, ok := m.capabilities[planCapabilityKey{ownerUserID: token.Token.OwnerUserID, plan: planKeyForToken(token)}]
-		if ok && capability.catalogKnown && !capabilityExpired(capability, now) {
-			return true
+		if !ok || (!fast && !capability.catalogKnown) || capabilityExpired(capability, now) ||
+			(!capability.refreshAfter.IsZero() && !now.Before(capability.refreshAfter)) {
+			due = true
+			break
 		}
 	}
-	return false
+	m.capabilityMu.RUnlock()
+	if due && resolver != nil {
+		return resolver(ctx, intent.OwnerUserID)
+	}
+	return nil
 }
 
 // SetFastCapabilityResolver installs the on-demand catalog probe used when a
@@ -191,50 +228,15 @@ func (m *Manager) FastEligibleTokenIDs(ctx context.Context, intent Intent, model
 	if err != nil {
 		return eligible, err
 	}
+	resolveErr := m.refreshCapabilities(ctx, snapshot, intent, now, true)
 	m.capabilityMu.RLock()
-	known := m.fastCapabilitiesKnownLocked(snapshot, now)
+	defer m.capabilityMu.RUnlock()
 	for _, token := range snapshot.Ready {
-		if token == nil || !m.tokenSupportsFastLocked(token, model, now) {
-			continue
-		}
-		eligible[token.Token.ID] = struct{}{}
-	}
-	resolver := m.fastResolver
-	m.capabilityMu.RUnlock()
-	if len(eligible) > 0 || known || resolver == nil || intent.OwnerUserID <= 0 {
-		return eligible, nil
-	}
-	if err := resolver(ctx, intent.OwnerUserID); err != nil {
-		return eligible, err
-	}
-	m.capabilityMu.RLock()
-	for _, token := range snapshot.Ready {
-		if token == nil || !m.tokenSupportsFastLocked(token, model, now) {
-			continue
-		}
-		eligible[token.Token.ID] = struct{}{}
-	}
-	m.capabilityMu.RUnlock()
-	return eligible, nil
-}
-
-func (m *Manager) fastCapabilitiesKnownLocked(snapshot *Snapshot, now time.Time) bool {
-	if snapshot == nil || len(snapshot.Ready) == 0 {
-		return false
-	}
-	for _, token := range snapshot.Ready {
-		if token == nil {
-			continue
-		}
-		capability, ok := m.capabilities[planCapabilityKey{
-			ownerUserID: token.Token.OwnerUserID,
-			plan:        planKeyForToken(token),
-		}]
-		if !ok || capabilityExpired(capability, now) {
-			return false
+		if token != nil && m.tokenSupportsFastLocked(token, model, now) {
+			eligible[token.Token.ID] = struct{}{}
 		}
 	}
-	return true
+	return eligible, resolveErr
 }
 
 // FastModelsForOwner returns the union of Fast-capable models for plans that
@@ -313,7 +315,7 @@ func normalizeModelKey(model string) string {
 	return strings.ToLower(strings.TrimSpace(model))
 }
 
-func compareClientVersions(left, right string) int {
+func CompareClientVersions(left, right string) int {
 	leftParts, leftOK := numericVersionParts(left)
 	rightParts, rightOK := numericVersionParts(right)
 	if leftOK != rightOK {

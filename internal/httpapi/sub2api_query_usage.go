@@ -297,9 +297,12 @@ func (a *App) sub2APIAccountModels(w http.ResponseWriter, r *http.Request) {
 		allowed, configured = global.PlanModels[plan]
 	}
 	ids := advertisedModelIDs()
-	if a.tokens != nil {
-		if known, ok := a.tokens.ModelsForOwnerPlan(token.OwnerUserID, plan, r.URL.Query().Get("client_version"), time.Now().UTC()); ok {
-			ids = known
+	if a.tokens != nil && !token.IsOpenAIKey() {
+		if token.IsActive && token.DisabledAt == nil && a.modelCatalog != nil {
+			_, _, _ = a.resolveOfficialModelsPlanCatalog(r.Context(), token.OwnerUserID, plan, a.catalogVersion())
+		}
+		if known, ok := a.tokens.ModelsForOwnerPlan(token.OwnerUserID, plan, "", time.Now().UTC()); ok {
+			ids = append(known, "gpt-image-2")
 		}
 	}
 	items := []map[string]any{}

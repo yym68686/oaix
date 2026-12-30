@@ -154,7 +154,11 @@ oaix 现在区分三类 API Key：
 
 内置默认模型权限为所有计划开启 `gpt-6-sol` 和 `gpt-6-luna`（包括 Free 和未知计划）；`gpt-6-astra` 继续仅对非 Free 计划默认开启。已有管理员或用户显式覆盖继续优先生效；恢复默认后应用上述规则，实际可用性仍受官方账号能力限制。默认策略发布不迁移或重写已有白名单，管理员可通过上述 API 独立调整配置。
 
-官方模型能力扫描使用 Codex `0.156.0`，避免旧客户端目录隐藏 GPT-6 Sol/Luna。静态 Codex 回退目录与 2026-09-28 实测官方目录一致：Sol 支持 `low` 至 `ultra`，Luna 支持 `low` 至 `max`，默认 `medium`，默认上下文 272K、可扩展至 872K。
+网关启动时和每 6 小时检查一次 npm 的 `@openai/codex` 稳定版元数据。仅使用版本号，不下载或执行软件包。进程初始版本为 `0.180.0`，检查失败时保留当前版本，15 分钟后重试。版本升级后，各活跃账号会在下一次使用时重新获取当前计划的官方模型目录。
+
+目录按账号所有者和计划隔离。普通请求、Fast 请求和模型列表查询都能触发刷新。缓存有效 15 分钟，过期后首次请求可以使用上次结果并触发后台刷新。失败后退避 1 分钟，上一次成功结果最长可保留 24 小时。未设置白名单时，新文本模型按计划默认启用。费用估算、图片工具与 Fast 能力沿用独立规则。
+
+`GET /v1/models` 返回当前所有者可选模型的并集。指定 `client_version` 时返回 Codex 原生目录，网关统一采用自动发现的稳定版本探测。通过响应头 `X-OAIX-Models-Client-Version` 和 `X-OAIX-Models-Source` 核对版本、官方目录和降级状态。用户及管理员可以在设置页查看各计划的可用模型。
 
 GPT-6 Sol/Luna 用量估算采用 [OpenAI 官方价格](https://developers.openai.com/api/docs/pricing)：每百万 token 的输入／缓存写入／缓存读取／输出单价分别为 Sol `$2 / $2.5 / $0.2 / $10`、Luna `$0.1 / $0.125 / $0.01 / $0.5`；输入超过 272K 时整次请求输入和缓存费率翻倍，输出费率乘 1.5。这两个模型的长上下文计费不受已有 Astra 专属开关影响。OAIX 使用订阅账号，Fast 按 [Codex 的 2.5 倍积分费率](https://learn.chatgpt.com/docs/agent-configuration/speed)估算。已有模型计费策略保持不变。
 
@@ -332,7 +336,7 @@ Go 版支持 access token、refresh token，以及 sub2api 导出的 OpenAI Agen
 - `GET /admin/import/jobs/{id}/items` / `GET /admin/import/jobs/{id}/tokens`: 分页查看批次 item 和关联 key
 - `GET /admin/settings` / `POST /admin/settings/{key}`: 查看/更新设置
 - `POST /v1/responses`: 代理到上游 Codex responses
-- `POST /v1/chat/completions`: 代理 chat completions
+- `POST /v1/chat/completions`: 使用默认 Codex 后端时，将对话、图文输入和函数调用转换为 Responses，返回 Chat Completions JSON 或 SSE。仅支持单个候选，流式工具调用在终态发送。Codex 链路不保证采样参数和输出长度参数生效。使用 OpenAI API Key 或配置了 `CHAT_COMPLETIONS_BASE_URL` 时保留原生 Chat 转发
 - `POST /v1/responses/compact`: 代理到上游 Codex responses compact
 - `POST /v1/images/generations`: OpenAI 兼容图片生成，内部转到 Codex responses 的 `image_generation` tool
 - `POST /v1/images/edits`: OpenAI 兼容图片编辑，支持 JSON 和 multipart form-data，内部转到 Codex responses 的 `image_generation` tool

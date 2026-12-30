@@ -1614,7 +1614,7 @@ func (a *App) settingsSchema(w http.ResponseWriter, r *http.Request) {
 		},
 		"admin_token_probe_model": map[string]any{
 			"type":       "object",
-			"properties": map[string]any{"model": map[string]any{"type": "string", "enum": supportedTokenProbeModels}},
+			"properties": map[string]any{"model": map[string]any{"type": "string", "description": "Text model ID from the plan catalog", "maxLength": 128}},
 			"default":    map[string]any{"model": defaultAdminProbeModel},
 		},
 		"token_model_access": map[string]any{
